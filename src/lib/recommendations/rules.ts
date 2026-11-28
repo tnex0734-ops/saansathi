@@ -17,24 +17,25 @@ export function evaluateSafetyPosture(air: AirContextBundle): {
   blockedActivities: string[];
 } {
   const official = air.officialAqi;
-  const hasValidAqiNumber =
+  const validAqi =
     typeof official.aqiValue === "number" &&
     Number.isFinite(official.aqiValue) &&
     official.aqiValue >= 0 &&
-    official.aqiValue <= 1000;
+    official.aqiValue <= 1000
+      ? official.aqiValue
+      : undefined;
   const hasFreshOfficial =
     official.status === "available" &&
     official.quality === "valid" &&
-    (hasValidAqiNumber || official.advisoryLevel !== "none");
+    (validAqi !== undefined || official.advisoryLevel !== "none");
 
   if (
     hasFreshOfficial &&
-    (official.advisoryLevel === "severe" ||
-      (hasValidAqiNumber && (official.aqiValue ?? 0) >= 401))
+    (official.advisoryLevel === "severe" || (validAqi !== undefined && validAqi >= 401))
   ) {
     return {
       posture: "severe_advisory",
-      headline: `Severe official advisory (${official.aqiValue ?? "401+"} ${official.band ?? "Severe"})`,
+      headline: `Severe official advisory (${validAqi ?? "401+"} ${official.band ?? "Severe"})`,
       summary:
         "Strenuous outdoor exercise, school outdoor sports, and active outdoor commuting (walking/cycling) are blocked by Saansathi safety rules. Shift routines indoors and follow local authority advisories.",
       dataLimitationBanner: air.isDemo
@@ -52,14 +53,14 @@ export function evaluateSafetyPosture(air: AirContextBundle): {
     hasFreshOfficial &&
     (official.advisoryLevel === "very_poor" ||
       official.advisoryLevel === "poor" ||
-      (hasValidAqiNumber && (official.aqiValue ?? 0) >= 201))
+      (validAqi !== undefined && validAqi >= 201))
   ) {
     const band =
       official.band ??
-      (hasValidAqiNumber ? getIndiaAqiBand(official.aqiValue!) : "Poor/Very Poor");
+      (validAqi !== undefined ? getIndiaAqiBand(validAqi) : "Poor/Very Poor");
     return {
       posture: "high_pollution_caution",
-      headline: `High-pollution caution (${official.aqiValue ?? ""} ${band})`.trim(),
+      headline: `High-pollution caution (${validAqi ?? ""} ${band})`.trim(),
       summary:
         "Avoid strenuous outdoor exercise and school sports. Prioritise indoor source control and enclosed or low-exertion travel.",
       dataLimitationBanner: air.isDemo
@@ -74,9 +75,9 @@ export function evaluateSafetyPosture(air: AirContextBundle): {
 
   if (
     hasFreshOfficial &&
-    (hasValidAqiNumber || official.advisoryLevel === "moderate")
+    (validAqi !== undefined || official.advisoryLevel === "moderate")
   ) {
-    const aqiRounded = hasValidAqiNumber ? Math.round(official.aqiValue!) : undefined;
+    const aqiRounded = validAqi !== undefined ? Math.round(validAqi) : undefined;
     const band =
       official.band ??
       (aqiRounded !== undefined ? getIndiaAqiBand(aqiRounded) : "Moderate");
@@ -158,7 +159,6 @@ export function findBestVentilationWindow(air: AirContextBundle): {
     };
   }
 
-  // Look at daytime hours (09:00..17:00) within the next 24 entries
   const firstDay = validHours.slice(0, 24);
   const daytime = firstDay.filter((point) => {
     const hh = Number(formatHourLabel(point.time).slice(0, 2));
@@ -228,59 +228,53 @@ export function computeAllowedRecommendationIds(
   return base;
 }
 
-export function generateDeterministicPlan(
-  air: AirContextBundle,
-  profile: HouseholdProfile
-): DeterministicPlanResult {
-  const safety = evaluateSafetyPosture(air);
-  const ventilation = findBestVentilationWindow(air);
-  const allowedRecommendationIds = computeAllowedRecommendationIds(
-    safety.posture,
-    profile
-  );
-
-  const isSevereOrHigh =
-    safety.posture === "severe_advisory" ||
-    safety.posture === "high_pollution_caution";
-  const isBlockedActiveTravel =
-    safety.blockedActivities.includes("active_outdoor_commute") ||
-    safety.posture === "unverified_conditions";
-
-  const actions: PlannedAction[] = [];
-
-  // 1. Morning commute block
-  const commuteWhy = (() => {
-    if (isSevereOrHigh) {
-      if (profile.commuteMode === "two_wheeler" || profile.commuteMode === "walk_cycle") {
-        return `Your usual mode (${profile.commuteMode.replace("_", " ")}) increases direct roadside exposure during a high-risk advisory; Saansathi restricts active outdoor travel suggestions here.`;
-      }
-      if (profile.commuteMode === "car_solo") {
-        return "Replacing solo vehicle trips with carpooling, enclosed transit, or remote work avoids adding tailpipe pollution while protecting passengers.";
-      }
-      return "Keeping trips enclosed and consolidated reduces morning rush-hour exposure and idling emissions.";
-    }
+function getCommuteWhyText(
+  profile: HouseholdProfile,
+  isSevereOrHigh: boolean
+): string {
+  if (!isSevereOrHigh) {
     return `Morning hours frequently hold trapped winter emissions around ${profile.schedule.morningWindow}. Consolidating or sharing enclosed trips cuts solo kilometres without adding outdoor exertion.`;
-  })();
+  }
+  if (profile.commuteMode === "two_wheeler" || profile.commuteMode === "walk_cycle") {
+    return `Your usual mode (${profile.commuteMode.replace("_", " ")}) increases direct roadside exposure during a high-risk advisory; Saansathi restricts active outdoor travel suggestions here.`;
+  }
+  if (profile.commuteMode === "car_solo") {
+    return "Replacing solo vehicle trips with carpooling, enclosed transit, or remote work avoids adding tailpipe pollution while protecting passengers.";
+  }
+  return "Keeping trips enclosed and consolidated reduces morning rush-hour exposure and idling emissions.";
+}
 
-  const commuteSteps =
-    profile.commuteMode === "work_from_home"
-      ? [
-          "Keep essential morning errands bundled into a single short trip rather than multiple peak-hour outings.",
-          "Check the official local AQI bulletin before stepping out.",
-        ]
-      : isBlockedActiveTravel
-        ? [
-            "Choose enclosed public transit (metro/bus), a shared carpool, or remote work instead of walking, cycling, or an unshielded commute.",
-            "Switch off engines at red lights and pick-up queues to cut roadside idling.",
-            "If you replaced a solo drive/ride today, enter the round-trip km when logging.",
-          ]
-        : [
-            "Prefer enclosed transit or carpooling over solo driving where available.",
-            "Avoid engine idling during morning drop-offs and traffic stops.",
-            "Verify your official local AQI before choosing an active outdoor commute.",
-          ];
+function getCommuteSteps(
+  profile: HouseholdProfile,
+  isBlockedActiveTravel: boolean
+): string[] {
+  if (profile.commuteMode === "work_from_home") {
+    return [
+      "Keep essential morning errands bundled into a single short trip rather than multiple peak-hour outings.",
+      "Check the official local AQI bulletin before stepping out.",
+    ];
+  }
+  if (isBlockedActiveTravel) {
+    return [
+      "Choose enclosed public transit (metro/bus), a shared carpool, or remote work instead of walking, cycling, or an unshielded commute.",
+      "Switch off engines at red lights and pick-up queues to cut roadside idling.",
+      "If you replaced a solo drive/ride today, enter the round-trip km when logging.",
+    ];
+  }
+  return [
+    "Prefer enclosed transit or carpooling over solo driving where available.",
+    "Avoid engine idling during morning drop-offs and traffic stops.",
+    "Verify your official local AQI before choosing an active outdoor commute.",
+  ];
+}
 
-  actions.push({
+function buildMorningCommuteAction(
+  profile: HouseholdProfile,
+  posture: SafetyPosture,
+  isSevereOrHigh: boolean,
+  isBlockedActiveTravel: boolean
+): PlannedAction {
+  return {
     id: "plan-morning-commute",
     recommendationId: "R11",
     timeBlock: "morning_commute",
@@ -288,12 +282,12 @@ export function generateDeterministicPlan(
     title: isBlockedActiveTravel
       ? "Use enclosed transit, carpool, or remote work; skip outdoor active commute"
       : "Consolidate morning commute & eliminate idling",
-    whyForThisFamily: commuteWhy,
+    whyForThisFamily: getCommuteWhyText(profile, isSevereOrHigh),
     saferAlternative:
       profile.commuteMode === "two_wheeler" || profile.commuteMode === "walk_cycle"
         ? "Alternative: Enclosed metro/AC bus, shared carpool, or working remotely if permitted."
         : undefined,
-    steps: commuteSteps,
+    steps: getCommuteSteps(profile, isBlockedActiveTravel),
     effort: "medium",
     cost: "free",
     impactType: "vehicle_km_avoided",
@@ -301,25 +295,32 @@ export function generateDeterministicPlan(
       "Counts solo vehicle kilometres you explicitly report replacing (no invented emissions factors).",
     evidenceIds: ["EVID-WHO-2024", "EVID-NCDC-2021"],
     ruleReason: isBlockedActiveTravel
-      ? `Safety gate (${safety.posture}): active outdoor commuting blocked; enclosed/consolidated travel prioritised.`
+      ? `Safety gate (${posture}): active outdoor commuting blocked; enclosed/consolidated travel prioritised.`
       : `Routine fit: morning commute window (${profile.schedule.morningWindow}) for ${profile.commuteMode}.`,
     supportsVehicleKmInput: true,
     countsAsOutdoorReschedule: false,
-  });
+  };
+}
 
-  // 2. School / Official AQI verification block
-  actions.push({
+function buildSchoolWorkAction(
+  air: AirContextBundle,
+  profile: HouseholdProfile
+): PlannedAction {
+  const hasOfficialValid =
+    air.officialAqi.status === "available" && air.officialAqi.quality === "valid";
+  return {
     id: "plan-school-work",
     recommendationId: "R01",
     timeBlock: "school_work",
-    timeWindow: profile.schedule.hasSchoolRun ? `${profile.schedule.morningWindow} · School run` : "Mid-morning",
+    timeWindow: profile.schedule.hasSchoolRun
+      ? `${profile.schedule.morningWindow} · School run`
+      : "Mid-morning",
     title: profile.schedule.hasSchoolRun
       ? "Verify official local AQI & keep school pick-up queues idle-free"
       : "Verify local official AQI bulletin before midday outdoor plans",
-    whyForThisFamily:
-      air.officialAqi.status === "available" && air.officialAqi.quality === "valid"
-        ? `Official status is ${air.officialAqi.band ?? "active"}; confirm school outdoor-assembly guidance and keep drop-off zones engine-off.`
-        : "Saansathi shows modelled, stale, or raw station context only—checking your official local CPCB/SPCB advisory prevents relying on incomplete proxy data.",
+    whyForThisFamily: hasOfficialValid
+      ? `Official status is ${air.officialAqi.band ?? "active"}; confirm school outdoor-assembly guidance and keep drop-off zones engine-off.`
+      : "Saansathi shows modelled, stale, or raw station context only—checking your official local CPCB/SPCB advisory prevents relying on incomplete proxy data.",
     saferAlternative: profile.schedule.hasSchoolRun
       ? "Alternative: Request indoor recess/assembly during high-pollution advisories."
       : undefined,
@@ -340,10 +341,15 @@ export function generateDeterministicPlan(
         : "Advisory alignment rule for school/work window.",
     supportsVehicleKmInput: false,
     countsAsOutdoorReschedule: false,
-  });
+  };
+}
 
-  // 3. Midday ventilation & indoor dust check
-  actions.push({
+function buildMiddayVentilationAction(
+  profile: HouseholdProfile,
+  ventilation: DeterministicPlanResult["bestVentilationWindow"],
+  isSevereOrHigh: boolean
+): PlannedAction {
+  return {
     id: "plan-midday-ventilation",
     recommendationId: "R08",
     timeBlock: "midday_ventilation",
@@ -377,12 +383,16 @@ export function generateDeterministicPlan(
       "Location-aware ventilation rule: tailored to forecast curve instead of fixed universal clock timing, preserving combustion exhaust safety.",
     supportsVehicleKmInput: false,
     countsAsOutdoorReschedule: false,
-  });
+  };
+}
 
-  // 4. Cooking window (source control + safe exhaust)
+function buildCookingWindowAction(profile: HouseholdProfile): PlannedAction {
   const cookingActionId: RecommendationId =
     profile.cookingFuel === "solid_fuel_mixed" ? "R05" : "R06";
-  actions.push({
+  const hasMechanicalExhaust =
+    profile.kitchenExhaust === "chimney_outdoor" || profile.kitchenExhaust === "exhaust_fan";
+
+  return {
     id: "plan-cooking-window",
     recommendationId: cookingActionId,
     timeBlock: "cooking_window",
@@ -391,10 +401,9 @@ export function generateDeterministicPlan(
       profile.cookingFuel === "solid_fuel_mixed"
         ? "Keep children & older adults away from cooking smoke; improve outdoor venting"
         : "Vent cooking smoke outdoors & keep vulnerable members clear of tadka/frying",
-    whyForThisFamily:
-      profile.kitchenExhaust === "chimney_outdoor" || profile.kitchenExhaust === "exhaust_fan"
-        ? "Even clean gas cooking releases fine particles and NO2 during frying; outdoor exhaust protects the rest of the home."
-        : "Without an outdoor chimney/exhaust fan, cracking a kitchen window while shutting the bedroom/living door prevents smoke from spreading indoors.",
+    whyForThisFamily: hasMechanicalExhaust
+      ? "Even clean gas cooking releases fine particles and NO2 during frying; outdoor exhaust protects the rest of the home."
+      : "Without an outdoor chimney/exhaust fan, cracking a kitchen window while shutting the bedroom/living door prevents smoke from spreading indoors.",
     steps: [
       "Turn on your outdoor-venting chimney or exhaust fan before lighting the stove and run it 15 minutes after cooking.",
       profile.kitchenExhaust === "window_only" || profile.kitchenExhaust === "none_unknown"
@@ -412,37 +421,46 @@ export function generateDeterministicPlan(
     ruleReason: `Cooking safety rule: fuel=${profile.cookingFuel}, exhaust=${profile.kitchenExhaust}. Never blocks combustion ventilation.`,
     supportsVehicleKmInput: false,
     countsAsOutdoorReschedule: false,
-  });
+  };
+}
 
-  // 5. Exercise block (deterministic severe/high-risk safety gate!)
+function buildExerciseBlockAction(
+  profile: HouseholdProfile,
+  posture: SafetyPosture,
+  isSevereOrHigh: boolean
+): PlannedAction {
   const exerciseRecId: RecommendationId =
-    isSevereOrHigh || safety.posture === "unverified_conditions" || profile.extraCautionHousehold
+    isSevereOrHigh || posture === "unverified_conditions" || profile.extraCautionHousehold
       ? "R02"
       : "R03";
   const wantsOutdoorExercise = profile.schedule.outdoorExerciseHabit !== "none";
 
-  actions.push({
+  const timeWindow =
+    profile.schedule.outdoorExerciseHabit === "morning"
+      ? "Morning exercise slot"
+      : profile.schedule.outdoorExerciseHabit === "evening"
+        ? "Evening exercise slot"
+        : profile.schedule.eveningWindow;
+
+  const whyForThisFamily =
+    exerciseRecId === "R02"
+      ? isSevereOrHigh
+        ? "Strenuous outdoor breathing increases particulate intake during official high-pollution advisories; indoor movement avoids peak outdoor smog."
+        : "Without verified safe official AQI (or with extra-caution household members), shifting vigorous exercise indoors is the protective default."
+      : wantsOutdoorExercise
+        ? "Evening and early-morning winter inversions often trap higher PM2.5; lighter activity during the midday forecast dip reduces overlap with peaks."
+        : "Keeping physical activity indoors avoids evening traffic and inversion smog.";
+
+  return {
     id: "plan-exercise-block",
     recommendationId: exerciseRecId,
     timeBlock: "exercise_block",
-    timeWindow:
-      profile.schedule.outdoorExerciseHabit === "morning"
-        ? "Morning exercise slot"
-        : profile.schedule.outdoorExerciseHabit === "evening"
-          ? "Evening exercise slot"
-          : profile.schedule.eveningWindow,
+    timeWindow,
     title:
       exerciseRecId === "R02"
         ? "Move outdoor exercise indoors or reschedule today"
         : "Shift unavoidable outdoor walks to daytime dip; avoid vigorous peak exertion",
-    whyForThisFamily:
-      exerciseRecId === "R02"
-        ? isSevereOrHigh
-          ? "Strenuous outdoor breathing increases particulate intake during official high-pollution advisories; indoor movement avoids peak outdoor smog."
-          : "Without verified safe official AQI (or with extra-caution household members), shifting vigorous exercise indoors is the protective default."
-        : wantsOutdoorExercise
-          ? "Evening and early-morning winter inversions often trap higher PM2.5; lighter activity during the midday forecast dip reduces overlap with peaks."
-          : "Keeping physical activity indoors avoids evening traffic and inversion smog.",
+    whyForThisFamily,
     saferAlternative:
       "Alternative: 20–30 minutes of indoor stretching, yoga, stairs, or bodyweight mobility in a smoke-free room.",
     steps: [
@@ -458,29 +476,29 @@ export function generateDeterministicPlan(
     evidenceIds: ["EVID-WHO-2024", "EVID-NCDC-2021"],
     ruleReason:
       exerciseRecId === "R02"
-        ? `Safety gate (${safety.posture}, extraCaution=${profile.extraCautionHousehold}): strenuous outdoor exercise blocked.`
+        ? `Safety gate (${posture}, extraCaution=${profile.extraCautionHousehold}): strenuous outdoor exercise blocked.`
         : "Relative forecast timing rule with explicit uncertainty note.",
     supportsVehicleKmInput: false,
     countsAsOutdoorReschedule: true,
-  });
+  };
+}
 
-  // 6. Evening source control / filtration / community block
-  const eveningRecId: RecommendationId =
-    profile.purifierAvailability === "hepa_available" ? "R04" : "R04";
-  actions.push({
+function buildEveningIndoorAction(profile: HouseholdProfile): PlannedAction {
+  const hasHepa = profile.purifierAvailability === "hepa_available";
+  return {
     id: "plan-evening-indoor",
-    recommendationId: eveningRecId,
+    recommendationId: "R04",
     timeBlock: "evening_errands",
     timeWindow: profile.schedule.eveningWindow,
     title: "Keep evenings smoke-free (no coils, incense, or leaf burning)",
     whyForThisFamily:
-      profile.budgetBand === "free_only" || profile.purifierAvailability !== "hepa_available"
+      profile.budgetBand === "free_only" || !hasHepa
         ? "Controlling indoor smoke is free and often matters more than gadgets when windows stay shut overnight."
         : "Skipping evening coils/incense prevents overloading your bedroom HEPA filter overnight.",
     steps: [
       "Use plug-in liquid vaporisers or window mesh/bed nets instead of smouldering mosquito coils or incense.",
       "Confirm apartment/RWA dry leaves are bagged rather than burned at dusk.",
-      ...(profile.purifierAvailability === "hepa_available"
+      ...(hasHepa
         ? ["Run bedroom HEPA purifier (with any ioniser/ozone mode OFF) 45 minutes before sleep."]
         : ["Wipe bedroom surfaces with a damp cloth before bedtime."]),
     ],
@@ -493,35 +511,67 @@ export function generateDeterministicPlan(
       "Source-control-first hierarchy (free actions prioritised ahead of optional purifier purchases).",
     supportsVehicleKmInput: false,
     countsAsOutdoorReschedule: false,
-  });
+  };
+}
 
-  // Extra optional supplemental HEPA guidance ONLY if household has a purifier or flexible budget
+function buildOptionalHepaAction(): PlannedAction {
+  return {
+    id: "plan-hepa-check",
+    recommendationId: "R09",
+    timeBlock: "evening_errands",
+    timeWindow: "Bedtime prep",
+    title: "Check HEPA filter pre-mesh & keep bedroom door closed while running",
+    whyForThisFamily:
+      "You indicated a HEPA purifier is available; proper room sizing (CADR) and closing doors helps it clean bedroom air without ozone emissions.",
+    steps: [
+      "Vacuum dust from the outer pre-filter mesh weekly.",
+      "Keep doors/windows closed in the room where the HEPA purifier runs (while keeping kitchen/combustion rooms separate).",
+      "Confirm any ioniser/UV-ozone switch stays OFF.",
+    ],
+    effort: "low",
+    cost: "low",
+    impactType: "routine_completed",
+    impactExplanation: "Counts as 1 clean-air routine completed (does not claim % indoor PM reduction).",
+    evidenceIds: ["EVID-EPA-IAQ-CLEANERS", "EVID-EPA-IAQ-OZONE"],
+    ruleReason: "Purifier maintenance rule (supplemental to source control).",
+    supportsVehicleKmInput: false,
+    countsAsOutdoorReschedule: false,
+  };
+}
+
+export function generateDeterministicPlan(
+  air: AirContextBundle,
+  profile: HouseholdProfile
+): DeterministicPlanResult {
+  const safety = evaluateSafetyPosture(air);
+  const ventilation = findBestVentilationWindow(air);
+  const allowedRecommendationIds = computeAllowedRecommendationIds(
+    safety.posture,
+    profile
+  );
+
+  const isSevereOrHigh =
+    safety.posture === "severe_advisory" ||
+    safety.posture === "high_pollution_caution";
+  const isBlockedActiveTravel =
+    safety.blockedActivities.includes("active_outdoor_commute") ||
+    safety.posture === "unverified_conditions";
+
+  const actions: PlannedAction[] = [
+    buildMorningCommuteAction(profile, safety.posture, isSevereOrHigh, isBlockedActiveTravel),
+    buildSchoolWorkAction(air, profile),
+    buildMiddayVentilationAction(profile, ventilation, isSevereOrHigh),
+    buildCookingWindowAction(profile),
+    buildExerciseBlockAction(profile, safety.posture, isSevereOrHigh),
+    buildEveningIndoorAction(profile),
+  ];
+
+  // Supplemental HEPA guidance ONLY when purifier exists and allow-list permits R09
   if (
     allowedRecommendationIds.includes("R09") &&
     profile.purifierAvailability === "hepa_available"
   ) {
-    actions.push({
-      id: "plan-hepa-check",
-      recommendationId: "R09",
-      timeBlock: "evening_errands",
-      timeWindow: "Bedtime prep",
-      title: "Check HEPA filter pre-mesh & keep bedroom door closed while running",
-      whyForThisFamily:
-        "You indicated a HEPA purifier is available; proper room sizing (CADR) and closing doors helps it clean bedroom air without ozone emissions.",
-      steps: [
-        "Vacuum dust from the outer pre-filter mesh weekly.",
-        "Keep doors/windows closed in the room where the HEPA purifier runs (while keeping kitchen/combustion rooms separate).",
-        "Confirm any ioniser/UV-ozone switch stays OFF.",
-      ],
-      effort: "low",
-      cost: "low",
-      impactType: "routine_completed",
-      impactExplanation: "Counts as 1 clean-air routine completed (does not claim % indoor PM reduction).",
-      evidenceIds: ["EVID-EPA-IAQ-CLEANERS", "EVID-EPA-IAQ-OZONE"],
-      ruleReason: "Purifier maintenance rule (supplemental to source control).",
-      supportsVehicleKmInput: false,
-      countsAsOutdoorReschedule: false,
-    });
+    actions.push(buildOptionalHepaAction());
   }
 
   return {

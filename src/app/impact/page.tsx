@@ -15,9 +15,8 @@ import { useSaansathi } from "@/components/providers/saansathi-provider";
 import { IMPACT_METHODOLOGY_ITEMS } from "@/lib/recommendations/impact";
 import { formatLocalDateTime } from "@/lib/utils/format";
 
-export default function ImpactPage() {
+function ImpactContent() {
   const {
-    hydrated,
     profile,
     strings,
     actionLogs,
@@ -33,12 +32,8 @@ export default function ImpactPage() {
   const [editKm, setEditKm] = useState("0");
   const [editNotes, setEditNotes] = useState("");
 
-  const [customTitle, setCustomTitle] = useState("Replaced solo commute with metro / carpool");
+  const [customTitle, setCustomTitle] = useState("Replaced solo commute with metro / bus");
   const [customKm, setCustomKm] = useState(String(profile.commuteRoundTripKm || 8));
-
-  if (!hydrated) {
-    return <div className="h-64 animate-pulse rounded-3xl bg-[var(--surface-soft)]" />;
-  }
 
   const metricCards = [
     {
@@ -117,7 +112,8 @@ export default function ImpactPage() {
           type="button"
           onClick={() => setHowItWorksOpen((v) => !v)}
           aria-expanded={howItWorksOpen}
-          className="flex w-full items-center justify-between gap-2 text-left text-sm font-bold text-[var(--ink)]"
+          aria-controls="impact-methodology-panel"
+          className="flex min-h-[40px] w-full items-center justify-between gap-2 text-left text-sm font-bold text-[var(--ink)]"
         >
           <span className="flex items-center gap-2">
             <Calculator className="h-4 w-4 text-[var(--brand)]" aria-hidden="true" />
@@ -131,7 +127,10 @@ export default function ImpactPage() {
         </button>
 
         {howItWorksOpen && (
-          <div className="mt-4 space-y-3 border-t border-[var(--line)] pt-3 text-xs">
+          <div
+            id="impact-methodology-panel"
+            className="mt-4 space-y-3 border-t border-[var(--line)] pt-3 text-xs"
+          >
             <p className="text-[var(--ink-muted)]">
               Saansathi intentionally reports <strong>behaviour proxies</strong> only. We do not convert actions into fabricated health percentages, micrograms of PM avoided, or unverified CO2 claims.
             </p>
@@ -294,7 +293,7 @@ export default function ImpactPage() {
                           setEditNotes(entry.notes ?? "");
                         }}
                         aria-label={`Edit ${entry.title}`}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--line)] px-2.5 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-soft)]"
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[var(--line)] px-3 text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-soft)]"
                       >
                         <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Edit</span>
@@ -304,7 +303,7 @@ export default function ImpactPage() {
                         type="button"
                         onClick={() => deleteLoggedAction(entry.id)}
                         aria-label={`Delete ${entry.title}`}
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#dfaba7] bg-[var(--danger-soft)] px-2.5 text-xs font-semibold text-[var(--danger)] hover:opacity-90"
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-[#dfaba7] bg-[var(--danger-soft)] px-3 text-xs font-semibold text-[var(--danger)] hover:opacity-90"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Undo</span>
@@ -325,7 +324,7 @@ export default function ImpactPage() {
                           step={0.5}
                           value={editKm}
                           onChange={(e) => setEditKm(e.target.value)}
-                          className="min-h-[38px] w-28 rounded-lg border border-[var(--line)] bg-[var(--canvas)] px-2.5 tabular-nums"
+                          className="min-h-[40px] w-28 rounded-lg border border-[var(--line)] bg-[var(--canvas)] px-2.5 tabular-nums"
                         />
                       </label>
                       <label className="flex-1 space-y-1">
@@ -335,7 +334,7 @@ export default function ImpactPage() {
                           value={editNotes}
                           onChange={(e) => setEditNotes(e.target.value)}
                           placeholder="Optional note"
-                          className="min-h-[38px] w-full rounded-lg border border-[var(--line)] bg-[var(--canvas)] px-2.5"
+                          className="min-h-[40px] w-full rounded-lg border border-[var(--line)] bg-[var(--canvas)] px-2.5"
                         />
                       </label>
                       <button
@@ -347,7 +346,7 @@ export default function ImpactPage() {
                           });
                           setEditingId(null);
                         }}
-                        className="min-h-[38px] rounded-lg bg-[var(--brand)] px-4 font-semibold text-white"
+                        className="min-h-[40px] rounded-lg bg-[var(--brand)] px-4 font-semibold text-white"
                       >
                         Save
                       </button>
@@ -361,4 +360,14 @@ export default function ImpactPage() {
       </section>
     </div>
   );
+}
+
+export default function ImpactPage() {
+  const { hydrated } = useSaansathi();
+
+  if (!hydrated) {
+    return <div className="h-64 animate-pulse rounded-3xl bg-[var(--surface-soft)]" />;
+  }
+
+  return <ImpactContent />;
 }

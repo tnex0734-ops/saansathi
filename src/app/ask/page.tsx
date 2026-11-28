@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { useSaansathi } from "@/components/providers/saansathi-provider";
 import { ProvenanceBadge } from "@/components/air-quality/provenance-badge";
+import { createUnavailableAirContext } from "@/lib/air-quality/provenance";
+import { AssistantApiResultSchema } from "@/lib/ai/schemas";
 import { toMinimalHouseholdContext } from "@/lib/storage/local-store";
 import type { AssistantApiResult, ChatTurn } from "@/types/assistant";
 import { EVIDENCE_LIBRARY } from "@/lib/recommendations/evidence";
@@ -91,32 +93,14 @@ export default function AskPage() {
 
     const userTurn = createUserTurn(trimmed);
 
-    const fallbackAir = airContext ?? {
-      locationLabel: profile.location?.label ?? "Location unknown",
-      latitude: profile.location?.latitude ?? 28.65,
-      longitude: profile.location?.longitude ?? 77.23,
-      timezone: profile.location?.timezone ?? "Asia/Kolkata",
-      retrievedAt: new Date().toISOString(),
-      isDemo: false,
-      officialAqi: {
-        kind: "official_aqi" as const,
-        status: "unavailable" as const,
-        scale: "india_national_aqi" as const,
-        advisoryLevel: "none" as const,
-        advisorySummary: "Air-quality context is currently unavailable.",
-        retrievedAt: new Date().toISOString(),
+    const fallbackAir =
+      airContext ??
+      createUnavailableAirContext({
+        locationLabel: profile.location?.label ?? "Location unknown",
+        latitude: profile.location?.latitude ?? 28.65,
+        longitude: profile.location?.longitude ?? 77.23,
         timezone: profile.location?.timezone ?? "Asia/Kolkata",
-        quality: "unknown" as const,
-        isDemo: false,
-        sourceUrl: "https://cpcbccr.com/ccr_docs/About_AQI.pdf",
-        attribution: "CPCB Reference",
-      },
-      stationObservations: [],
-      modelCurrentReadings: [],
-      hourlyForecast: [],
-      forecastMetadata: null,
-      diagnostics: [],
-    };
+      });
 
     try {
       const res = await fetch("/api/assistant", {
@@ -129,12 +113,20 @@ export default function AskPage() {
           airContext: fallbackAir,
         }),
       });
-      const data = await res.json();
+      const data: unknown = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Unable to get a response.");
+        const msg =
+          data && typeof data === "object" && "error" in data && typeof data.error === "string"
+            ? data.error
+            : "Unable to get a response.";
+        throw new Error(msg);
       }
 
-      const assistantTurn = createAssistantTurn(data as AssistantApiResult);
+      const parsedResult = AssistantApiResultSchema.safeParse(data);
+      if (!parsedResult.success) {
+        throw new Error("Assistant response format was invalid.");
+      }
+      const assistantTurn = createAssistantTurn(parsedResult.data);
 
       appendChatTurns([userTurn, assistantTurn]);
       setQuestion("");
@@ -325,7 +317,7 @@ export default function AskPage() {
                                 action.impactType === "indoor_source_control",
                             })
                           }
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-white hover:bg-[var(--brand-hover)]"
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-[var(--brand)] px-3 text-xs font-semibold text-white hover:bg-[var(--brand-hover)]"
                         >
                           <Check className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Log action</span>
@@ -359,20 +351,35 @@ export default function AskPage() {
                 <p className="font-semibold text-[var(--brand)]">
                   Next step: {res.response.nextStep}
                 </p>
-                {res.response.followUpQuestion && (
-                  <button
-                    type="button"
-                    onClick={() => void submitQuestion(res.response.followUpQuestion!)}
-                    className="mt-2 inline-flex items-center rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] px-3 py-1.5 text-left text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)]"
-                  >
-                    Follow up: “{res.response.followUpQuestion}”
-                  </button>
-                )}
+                {(() => {
+                  const followUp = res.response.followUpQuestion;
+                  if (!followUp) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => void submitQuestion(followUp)}
+                      className="mt-2 inline-flex min-h-[40px] items-center rounded-lg border border-[var(--line)] bg-[var(--surface-soft)] px-3 py-1.5 text-left text-xs font-medium text-[var(--ink)] hover:border-[var(--brand)]"
+                    >
+                      Follow up: “{followUp}”
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           );
         })}
       </section>
+
+      {loading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--surface-soft)] px-4 py-3 text-xs font-medium text-[var(--ink)]"
+        >
+          <Loader2 className="h-4 w-4 animate-spin text-[var(--brand)]" aria-hidden="true" />
+          <span>Checking your air context and preparing safe guidance...</span>
+        </div>
+      )}
 
       {error && (
         <div

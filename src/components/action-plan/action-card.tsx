@@ -13,6 +13,7 @@ import {
 import type { PlannedAction } from "@/types/recommendations";
 import { EVIDENCE_LIBRARY } from "@/lib/recommendations/evidence";
 import { useSaansathi } from "@/components/providers/saansathi-provider";
+import { isSameLocalDay } from "@/lib/utils/format";
 
 interface ActionCardProps {
   action: PlannedAction;
@@ -44,12 +45,12 @@ export function ActionCard({ action }: ActionCardProps) {
   const [kmDrawerOpen, setKmDrawerOpen] = useState(false);
   const [kmInput, setKmInput] = useState<string>(String(profile.commuteRoundTripKm || 0));
 
-  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const timezone = profile.location?.timezone ?? "Asia/Kolkata";
   const alreadyLoggedToday = actionLogs.some(
     (entry) =>
       entry.recommendationId === action.recommendationId &&
       entry.title === action.title &&
-      entry.completedAt.startsWith(todayPrefix)
+      isSameLocalDay(entry.completedAt, timezone)
   );
 
   function handlePrimaryComplete() {
@@ -120,7 +121,11 @@ export function ActionCard({ action }: ActionCardProps) {
       )}
 
       {kmDrawerOpen && (
-        <div className="mt-3 rounded-xl border border-[var(--line)] bg-[var(--surface-soft)] p-3.5">
+        <div
+          role="region"
+          aria-label={`Vehicle kilometres for ${action.title}`}
+          className="mt-3 rounded-xl border border-[var(--line)] bg-[var(--surface-soft)] p-3.5"
+        >
           <p className="text-xs font-semibold text-[var(--ink)]">
             Did you replace a solo car or two-wheeler trip?
           </p>
@@ -169,7 +174,8 @@ export function ActionCard({ action }: ActionCardProps) {
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[var(--brand)] hover:bg-[var(--surface-soft)]"
+          aria-controls={`action-details-${action.id}`}
+          className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[var(--brand)] hover:bg-[var(--surface-soft)]"
         >
           <Info className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Steps & {strings.whySeeingThis}</span>
@@ -182,7 +188,10 @@ export function ActionCard({ action }: ActionCardProps) {
       </div>
 
       {expanded && (
-        <div className="mt-3 space-y-3 rounded-xl border border-[var(--line)] bg-[var(--canvas)] p-3.5 text-xs">
+        <div
+          id={`action-details-${action.id}`}
+          className="mt-3 space-y-3 rounded-xl border border-[var(--line)] bg-[var(--canvas)] p-3.5 text-xs"
+        >
           <div>
             <p className="font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
               Practical steps

@@ -104,7 +104,7 @@ saansathi/
     ├── app/                  # App Router pages, manifest.ts, API routes (/geocode, /air-quality, /assistant, /health)
     ├── components/           # Dashboard, setup wizard, app shell, location picker, action cards, trend chart, provenance badge
     ├── lib/                  # Deterministic rules/evidence/library, AI schemas/prompts/client, AQ providers, local store
-    ├── test/                 # Vitest + RTL test suites (28 tests)
+    ├── test/                 # Vitest + RTL test suites (52 tests)
     └── types/                # Shared TypeScript contracts
 ```
 
@@ -145,7 +145,7 @@ For Vercel deployments, add `GEMINI_API_KEY` (and optionally `DATA_GOV_IN_API_KE
 ```bash
 npm run lint        # ESLint across workspace
 npm run typecheck   # TypeScript strict mode (tsc --noEmit)
-npm test            # Vitest + React Testing Library (5 suites, 28 tests)
+npm test            # Vitest + React Testing Library (7 suites, 52 tests)
 npm run build       # Production Next.js build (14 routes)
 npm audit           # npm vulnerability audit
 ```

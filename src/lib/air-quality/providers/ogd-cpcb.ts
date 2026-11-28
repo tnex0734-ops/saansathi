@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AirQualityFlag, AirReading, PollutantCode, ProviderDiagnostic } from "@/types/air-quality";
 import { STATION_STALE_HOURS } from "@/lib/utils/format";
+import { fetchJsonWithTimeout } from "../fetch-json";
 import { isPlausiblePollutantValue, normalizeUnit } from "../provenance";
 
 export const OGD_SOURCE_URL =
@@ -50,6 +51,7 @@ function mapPollutantId(rawId: string | null | undefined): PollutantCode | null 
 
 /**
  * Parses OGD timestamps like "26-11-2026 17:00:00" (IST) or ISO strings.
+ * Rejects impossible calendar dates/times instead of passing malformed ISO values.
  */
 export function parseOgdTimestamp(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
@@ -60,6 +62,34 @@ export function parseOgdTimestamp(raw: string | null | undefined): string | unde
   const dmy = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (dmy) {
     const [, dd, mm, yyyy, hh, min, sec = "00"] = dmy;
+    const day = Number(dd);
+    const month = Number(mm);
+    const year = Number(yyyy);
+    const hour = Number(hh);
+    const minute = Number(min);
+    const second = Number(sec);
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > 31 ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59 ||
+      second < 0 ||
+      second > 59
+    ) {
+      return undefined;
+    }
+    const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return undefined;
+    }
     return `${yyyy}-${mm}-${dd}T${hh}:${min}:${sec}+05:30`;
   }
 
@@ -182,31 +212,22 @@ export async function fetchOgdStationObservations(params: {
     endpoint.searchParams.set("filters[city]", cityName);
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch(endpoint.toString(), {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-    });
-    clearTimeout(timeout);
-
-    if (!response.ok) {
+    const outcome = await fetchJsonWithTimeout(endpoint.toString(), 8000);
+    if (!outcome.ok) {
       return {
         observations: [],
         diagnostic: {
           provider: "data-gov-in-cpcb",
           status: "error",
-          message: `OGD/CPCB feed returned HTTP ${response.status}.`,
+          message: `OGD/CPCB feed returned HTTP ${outcome.status}.`,
           retrievedAt,
           sourceUrl: OGD_SOURCE_URL,
         },
       };
     }
 
-    const raw = await response.json();
-    const observations = parseOgdRecords(raw, params.locationLabel, retrievedAt);
+    const observations = parseOgdRecords(outcome.data, params.locationLabel, retrievedAt);
 
     if (observations.length === 0) {
       return {
@@ -235,7 +256,6 @@ export async function fetchOgdStationObservations(params: {
       },
     };
   } catch {
-    clearTimeout(timeout);
     return {
       observations: [],
       diagnostic: {

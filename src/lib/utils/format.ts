@@ -109,3 +109,41 @@ export function formatAgeLabel(isoOrDate?: string | null, nowMs = Date.now()): s
   const hrs = Math.round(ageHours * 10) / 10;
   return `${hrs}h ago`;
 }
+
+/**
+ * Formats a timestamp or Date as YYYY-MM-DD in the given IANA timezone
+ * so daily "logged today" checks respect household local midnight (e.g. IST).
+ */
+export function formatDateKeyInTimeZone(
+  value: string | Date,
+  timezone = "Asia/Kolkata"
+): string {
+  const date = typeof value === "string" ? new Date(value) : value;
+  if (Number.isNaN(date.getTime())) return "";
+
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  }
+}
+
+export function isSameLocalDay(
+  isoTimestamp: string,
+  timezone = "Asia/Kolkata",
+  referenceNow: Date = new Date()
+): boolean {
+  const targetDay = formatDateKeyInTimeZone(isoTimestamp, timezone);
+  const currentDay = formatDateKeyInTimeZone(referenceNow, timezone);
+  return Boolean(targetDay && currentDay && targetDay === currentDay);
+}

@@ -1,10 +1,12 @@
 import type {
   AirContextBundle,
+  AirReading,
   DemoScenarioId,
   ProviderDiagnostic,
 } from "@/types/air-quality";
 import { getFreshCache, getStaleCache, setCache } from "./cache";
 import { buildDemoAirContext } from "./fixtures";
+import { createUnavailableOfficialAqiRecord } from "./provenance";
 import {
   fetchOgdStationObservations,
   OGD_SOURCE_URL,
@@ -114,7 +116,7 @@ export async function getAirContextBundle(
     });
   }
 
-  let stationObservations = [] as AirContextBundle["stationObservations"];
+  let stationObservations: AirReading[] = [];
   if (ogdResult.status === "fulfilled") {
     stationObservations = ogdResult.value.observations;
     diagnostics.push(ogdResult.value.diagnostic);
@@ -137,22 +139,10 @@ export async function getAirContextBundle(
     timezone: resolvedTimezone,
     retrievedAt: nowIso,
     isDemo: false,
-    officialAqi: {
-      kind: "official_aqi",
-      status: "unavailable",
-      scale: "india_national_aqi",
-      advisoryLevel: "none",
-      advisorySummary:
-        "Verified composite official CPCB AQI is not supplied by Open-Meteo or pollutant-specific OGD station records. Check your local CPCB / SPCB bulletin before outdoor sports.",
+    officialAqi: createUnavailableOfficialAqiRecord({
       retrievedAt: nowIso,
       timezone: resolvedTimezone,
-      quality: "unknown",
-      isDemo: false,
-      reasonUnavailable:
-        "No composite official CPCB AQI feed connected; Saansathi never substitutes US AQI, European AQI, or raw PM2.5 for official India AQI.",
-      sourceUrl: "https://cpcbccr.com/ccr_docs/About_AQI.pdf",
-      attribution: "CPCB National AQI Reference (not live-connected)",
-    },
+    }),
     stationObservations,
     modelCurrentReadings: parsedForecast?.currentReadings ?? [],
     hourlyForecast: parsedForecast?.hourlyForecast ?? [],

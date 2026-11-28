@@ -26,12 +26,16 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   const [draft, setDraft] = useState<HouseholdProfile>(profile);
+  const [languageTouched, setLanguageTouched] = useState(false);
+  const [stepError, setStepError] = useState<string | null>(null);
 
   function saveAndContinue() {
     updateProfile(
-      () => ({
+      (prev) => ({
+        ...prev,
         ...draft,
-        location: profile.location ?? draft.location,
+        location: prev.location ?? draft.location,
+        language: languageTouched ? draft.language : prev.language,
         setupCompleted: true,
       }),
       mode === "onboarding"
@@ -42,7 +46,9 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
   }
 
   function startDemoSevereWalkthrough() {
-    const delhi = QUICK_INDIAN_CITIES[0]!;
+    const delhi =
+      QUICK_INDIAN_CITIES.find((c) => c.id === "preset-delhi") ?? QUICK_INDIAN_CITIES[0];
+    if (!delhi) return;
     updateProfile(
       (prev) => ({
         ...prev,
@@ -56,6 +62,7 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
           timezone: delhi.timezone,
           source: "demo",
         },
+        language: languageTouched ? draft.language : prev.language,
         commuteMode: "two_wheeler",
         commuteRoundTripKm: 12,
         purifierAvailability: "none",
@@ -129,7 +136,11 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setStep(item.id)}
+                aria-current={step === item.id ? "step" : undefined}
+                onClick={() => {
+                  setStepError(null);
+                  setStep(item.id);
+                }}
                 className={`min-h-[38px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                   step === item.id
                     ? "bg-[var(--brand)] text-white"
@@ -159,19 +170,32 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
             <LocationPicker
               currentLocation={activeLocation}
               onSelect={(loc) => {
+                setStepError(null);
                 setDraft((prev) => ({ ...prev, location: loc }));
                 selectLocation(loc, false);
               }}
             />
+
+            {stepError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-[#dfaba7] bg-[var(--danger-soft)] px-4 py-2.5 text-xs font-semibold text-[var(--danger)]"
+              >
+                {stepError}
+              </p>
+            )}
 
             <div className="flex justify-end pt-3">
               <button
                 type="button"
                 onClick={() => {
                   if (!activeLocation) {
-                    notify("Please choose a city or location first");
+                    const message = "Please choose a city or location first";
+                    setStepError(message);
+                    notify(message);
                     return;
                   }
+                  setStepError(null);
                   setStep(2);
                 }}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--brand)] px-5 text-sm font-semibold text-white hover:bg-[var(--brand-hover)]"
@@ -431,12 +455,13 @@ export function SetupWizard({ mode, onFinished }: SetupWizardProps) {
                 <span className="font-semibold text-[var(--ink)]">Language</span>
                 <select
                   value={draft.language}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setLanguageTouched(true);
                     setDraft((p) => ({
                       ...p,
                       language: e.target.value === "hi" ? "hi" : "en",
-                    }))
-                  }
+                    }));
+                  }}
                   className="min-h-[44px] w-full rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 text-sm"
                 >
                   <option value="en">English</option>

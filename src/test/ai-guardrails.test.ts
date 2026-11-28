@@ -4,7 +4,11 @@ import { POST as assistantPost } from "@/app/api/assistant/route";
 import { buildDemoAirContext } from "@/lib/air-quality/fixtures";
 import { generateDeterministicPlan } from "@/lib/recommendations/rules";
 import { validateAndFilterAssistantOutput, AssistantRequestSchema } from "@/lib/ai/schemas";
-import { runSaansathiAssistant, type GeminiInteractionsClient } from "@/lib/ai/gemini";
+import {
+  buildDeterministicAssistantResponse,
+  runSaansathiAssistant,
+  type GeminiInteractionsClient,
+} from "@/lib/ai/gemini";
 import {
   buildAssistantInput,
   detectSevereSymptomEscalation,
@@ -488,5 +492,141 @@ describe("AI schema validation, allow-list, and guardrails", () => {
       lastStatus = res.status;
     }
     expect(lastStatus).toBe(429);
+  });
+
+  it("parses fenced JSON, succeeds on single repair retry, and blocks unsafe claims in dataCaveat or followUpQuestion", async () => {
+    const air = buildDemoAirContext({ scenarioId: "demo_severe_delhi" });
+    const profile = {
+      ...DEFAULT_HOUSEHOLD_PROFILE,
+      location: {
+        label: "Delhi, India",
+        latitude: 28.65,
+        longitude: 77.23,
+        timezone: "Asia/Kolkata",
+        source: "manual_search" as const,
+      },
+      setupCompleted: true,
+    };
+    const plan = generateDeterministicPlan(air, profile);
+
+    const badCaveatJson = JSON.stringify({
+      summary: "Shift morning routines indoors today.",
+      dataCaveat: "Provides 50% exposure reduction guarantee.",
+      actions: [],
+      nextStep: "Keep rooms smoke-free.",
+      followUpQuestion: null,
+    });
+    expect(
+      validateAndFilterAssistantOutput({
+        rawText: badCaveatJson,
+        allowedRecommendationIds: plan.allowedRecommendationIds,
+        safetyPosture: plan.safetyPosture,
+        officialAqiAvailable: true,
+      }).ok
+    ).toBe(false);
+
+    const badFollowUpJson = JSON.stringify({
+      summary: "Shift morning routines indoors today.",
+      dataCaveat: null,
+      actions: [],
+      nextStep: "Keep rooms smoke-free.",
+      followUpQuestion: "Would you like to go for a run outside now?",
+    });
+    expect(
+      validateAndFilterAssistantOutput({
+        rawText: badFollowUpJson,
+        allowedRecommendationIds: plan.allowedRecommendationIds,
+        safetyPosture: plan.safetyPosture,
+        officialAqiAvailable: true,
+      }).ok
+    ).toBe(false);
+
+    // 1st attempt fails validation; 2nd (repair) succeeds cleanly with fenced JSON on primaryModel
+    const repairedFencedJson = `\`\`\`json\n${JSON.stringify({
+      summary: "Severe advisory active: keep exercise indoors and use enclosed transit.",
+      dataCaveat: "DEMO DATA — NOT LIVE.",
+      actions: [
+        {
+          recommendationId: "R02",
+          title: "Move outdoor workout indoors",
+          timeWindow: "Morning",
+          whyForThisFamily: "Severe advisory blocks vigorous outdoor exertion.",
+          steps: ["Do 20 minutes of stretching indoors."],
+          effort: "low",
+          cost: "free",
+          impactType: "exposure_opportunity",
+          impactExplanation: "Logs 1 outdoor block shifted indoors.",
+          evidenceIds: ["EVID-WHO-2024", "EVID-WHO-2024"],
+        },
+      ],
+      nextStep: "Avoid outdoor running today.",
+      followUpQuestion: null,
+    })}\n\`\`\``;
+
+    const repairClient: GeminiInteractionsClient = {
+      createInteraction: vi
+        .fn()
+        .mockResolvedValueOnce({ outputText: badFollowUpJson })
+        .mockResolvedValueOnce({ outputText: repairedFencedJson }),
+    };
+
+    const result = await runSaansathiAssistant(
+      {
+        mode: "chat",
+        question: "Can we exercise outside?",
+        air,
+        household: toMinimalHouseholdContext(profile),
+        deterministicPlan: plan,
+      },
+      {
+        apiKey: "test-key",
+        primaryModel: "gemini-4-hydrogen",
+        client: repairClient,
+      }
+    );
+
+    expect(repairClient.createInteraction).toHaveBeenCalledTimes(2);
+    expect(result.source).toBe("gemini");
+    expect(result.modelUsed).toBe("gemini-4-hydrogen");
+    expect(result.response.actions[0]?.evidenceIds).toEqual(["EVID-WHO-2024"]);
+  });
+
+  it("builds budget-gated purifier guidance, unverified outdoor caution, and Hindi fallback next steps cleanly", () => {
+    const staleAir = buildDemoAirContext({ scenarioId: "demo_stale_outage" });
+    const hindiFreeProfile = {
+      ...DEFAULT_HOUSEHOLD_PROFILE,
+      purifierAvailability: "none" as const,
+      budgetBand: "free_only" as const,
+      language: "hi" as const,
+      location: {
+        label: "Delhi, India",
+        latitude: 28.65,
+        longitude: 77.23,
+        timezone: "Asia/Kolkata",
+        source: "manual_search" as const,
+      },
+      setupCompleted: true,
+    };
+    const plan = generateDeterministicPlan(staleAir, hindiFreeProfile);
+
+    const purifierRes = buildDeterministicAssistantResponse({
+      mode: "chat",
+      question: "Should we buy a purifier or keep plants?",
+      air: staleAir,
+      household: toMinimalHouseholdContext(hindiFreeProfile),
+      deterministicPlan: plan,
+    });
+    expect(purifierRes.actions.some((a) => a.recommendationId === "R09")).toBe(false);
+    expect(purifierRes.actions.some((a) => a.recommendationId === "R10")).toBe(true);
+    expect(purifierRes.nextStep).toMatch(/[\u0900-\u097F]/);
+
+    const unverifiedEnglish = buildDeterministicAssistantResponse({
+      mode: "chat",
+      question: "Is cycling outside safe?",
+      air: staleAir,
+      household: toMinimalHouseholdContext({ ...hindiFreeProfile, language: "en" }),
+      deterministicPlan: plan,
+    });
+    expect(unverifiedEnglish.summary.toLowerCase()).toContain("cannot verify");
   });
 });

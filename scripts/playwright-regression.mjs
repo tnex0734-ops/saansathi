@@ -1,6 +1,5 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
-import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
@@ -48,7 +47,7 @@ async function run() {
   const pageErrors = [];
 
   try {
-    // 1. Mobile 375x812 hardening walkthrough
+    // 1. Mobile 375x812 end-to-end 10-journey walkthrough
     const mobileCtx = await browser.newContext({ viewport: { width: 375, height: 812 } });
     const page = await mobileCtx.newPage();
     page.on("console", (msg) => {
@@ -58,6 +57,7 @@ async function run() {
     });
     page.on("pageerror", (err) => pageErrors.push(`[mobile] ${err.message}`));
 
+    // Journey 1 & 2: Family onboarding + Location search without geolocation
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
     await page.waitForSelector("text=Your family’s everyday guide to cleaner air.");
     await page.fill("#location-search-input", "Delhi");
@@ -68,6 +68,7 @@ async function run() {
     await page.click('button:has-text("Next: Home & caution")');
     await page.click('button:has-text("Create my daily plan")');
 
+    // Journey 3: Air-quality dashboard, provenance & chart data table toggle
     await page.waitForSelector("text=Your day, adjusted");
     assert(
       await page.isVisible('span:has-text("Modelled")'),
@@ -78,8 +79,15 @@ async function run() {
       "Expected Official CPCB AQI unavailable message in live mode"
     );
 
-    // AUD-P1-05: Escape key closes LocationPicker dialog and returns focus to trigger button
-    const changeLocationBtn = page.locator('button:has-text("Change location")');
+    const chartTableBtn = page.locator('button:has-text("Data table")');
+    if (await chartTableBtn.count()) {
+      await chartTableBtn.click();
+      await page.waitForSelector("table caption");
+      await page.click('button:has-text("Show chart")');
+    }
+
+    // Journey 2 Accessibility: LocationPicker focus entry, Shift+Tab trap, Escape & focus restoration
+    const changeLocationBtn = page.locator('main button:has-text("Change location")');
     await changeLocationBtn.focus();
     await changeLocationBtn.click();
     await page.waitForSelector("#location-modal-title");
@@ -88,6 +96,14 @@ async function run() {
       () => document.activeElement?.getAttribute("aria-label") === "Close location dialog"
     );
     assert(focusMovedInsideDialog, "Expected focus to move inside LocationPicker dialog on open");
+
+    await page.keyboard.press("Shift+Tab");
+    const trappedToLastButton = await page.evaluate(() =>
+      Boolean(
+        document.activeElement?.textContent?.includes("Use approximate browser location")
+      )
+    );
+    assert(trappedToLastButton, "Expected Shift+Tab from first dialog control to wrap to last control");
 
     await page.keyboard.press("Escape");
     await page.waitForTimeout(150);
@@ -100,13 +116,13 @@ async function run() {
     );
     assert(focusRestoredMobile, "Expected focus to return to Change location button on mobile");
 
-    // Re-open and verify search/selection remains intact
+    // Re-open and switch city live -> Mumbai
     await changeLocationBtn.click();
     await page.waitForSelector("#location-modal-title");
     await page.click('button:has-text("Mumbai")');
     await page.waitForSelector('h1:has-text("Mumbai")');
 
-    // AUD-P1-02: Demo Stale Outage renders BOTH DEMO DATA — NOT LIVE AND Stale
+    // Journey 4 & 5: Demo stale outage + Severe pollution warnings + Daily recommendations disclosure
     await page.selectOption("#scenario-switcher", "demo_stale_outage");
     await page.waitForSelector("text=Air conditions cannot be verified right now");
     const stationHeader = page.locator(
@@ -118,7 +134,6 @@ async function run() {
       `Expected both DEMO DATA — NOT LIVE and Stale on station badge; got: ${stationHeaderText}`
     );
 
-    // Severe advisory blocks & AI deterministic fallback
     await page.selectOption("#scenario-switcher", "demo_severe_delhi");
     await page.waitForSelector("text=Severe official advisory (432 Severe)");
     assert(
@@ -126,15 +141,37 @@ async function run() {
       "Expected severe advisory active outdoor commute block"
     );
 
+    const firstStepsToggle = page.locator('button:has-text("Steps & Why am I seeing this?") >> nth=0');
+    await firstStepsToggle.click();
+    assert(
+      (await firstStepsToggle.getAttribute("aria-expanded")) === "true",
+      "Expected ActionCard disclosure aria-expanded=true"
+    );
+
     await page.click('button:has-text("Explain for my family")');
     await page.waitForSelector("text=Quick guidance (rule-based)");
 
+    // Journey 6: Indoor air-quality guidance (/home-air) + R10 ozone/plant warnings + action log
+    await page.click('nav[aria-label="Mobile navigation"] a:has-text("Home Air")');
+    await page.waitForSelector("text=Avoid ozone generators");
+    assert(
+      await page.isVisible("text=Why houseplants do not replace ventilation or HEPA"),
+      "Expected houseplant disclaimer on /home-air"
+    );
+    await page.click('button:has-text("Log action") >> nth=0');
+    await page.waitForSelector("text=Logged today");
+
+    // Journey 7 & 8: Assistant interactions & urgent medical escalation (/ask)
     await page.click('nav[aria-label="Mobile navigation"] a:has-text("Ask")');
     await page.waitForSelector("text=Ask Saansathi");
     await page.click('button:has-text("Should we open the windows while cooking today?")');
     await page.waitForSelector("text=Quick guidance (rule-based)");
 
-    // AUD-P1-03: API rejects malformed stationObservations with HTTP 400
+    await page.fill("#ask-saansathi-input", "My father has severe wheezing and chest tightness right now");
+    await page.click('button[type="submit"]');
+    await page.waitForSelector("text=Urgent medical guidance");
+
+    // Malformed API payload validation (HTTP 400)
     const badAssistantRes = await page.request.post(`${BASE_URL}/api/assistant`, {
       data: {
         mode: "chat",
@@ -185,7 +222,34 @@ async function run() {
       `Expected HTTP 400 for malformed /api/assistant payload, got ${badAssistantRes.status()}`
     );
 
-    // Outage behavior check (HTTP 500 never hidden behind fake/demo readings)
+    // Journey 9: Impact logging, editing, undo, and community demo verification
+    await page.click('nav[aria-label="Mobile navigation"] a:has-text("Impact")');
+    await page.waitForSelector("text=How we count this");
+    await page.click('button:has-text("How we count this")');
+    await page.waitForSelector("text=behaviour proxies");
+
+    await page.fill("#custom-km-input", "16");
+    await page.click('button:has-text("Log trip")');
+    await page.waitForSelector("text=16 km replaced");
+
+    await page.click('button[aria-label^="Edit Replaced solo commute"]');
+    await page.fill('label:has-text("Vehicle km replaced") input', "21");
+    await page.click('button:has-text("Save")');
+    await page.waitForSelector("text=21 km replaced");
+
+    await page.click('button[aria-label^="Delete Replaced solo commute"]');
+    await page.waitForFunction(
+      () => !document.body.innerText.includes("21 km replaced"),
+      undefined,
+      { timeout: 5000 }
+    );
+
+    await page.click('nav[aria-label="Mobile navigation"] a:has-text("Community")');
+    await page.waitForSelector("text=DEMO COMMUNITY BENCHMARKS — SEEDED DATA");
+    await page.click('button:has-text("Log my action") >> nth=0');
+    await page.waitForSelector("text=Your local logs: 1");
+
+    // Journey 10: Error and recovery states (HTTP 500 -> explicit retry + Settings full reset)
     await page.goto(`${BASE_URL}/settings`, { waitUntil: "networkidle" });
     await page.selectOption('select:has(option[value="live"])', "live");
     await page.route("**/api/air-quality**", (route) =>
@@ -199,6 +263,15 @@ async function run() {
     await page.waitForSelector("text=Could not load live air-quality context");
     assert(await page.isVisible("text=Retry live fetch"), "Expected Retry live fetch button");
     await page.unroute("**/api/air-quality**");
+    await page.click('button:has-text("Retry live fetch")');
+    await page.waitForSelector("text=Your day, adjusted");
+
+    // Two-step settings data deletion & onboarding reset check
+    await page.goto(`${BASE_URL}/settings`, { waitUntil: "networkidle" });
+    await page.click('button:has-text("Reset & delete all local data")');
+    await page.click('button:has-text("Confirm delete")');
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+    await page.waitForSelector("text=Your family’s everyday guide to cleaner air.");
 
     // 2. Desktop 1280x800 LocationPicker Escape + focus restoration check
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -236,11 +309,15 @@ async function run() {
           baseUrl: BASE_URL,
           checks: {
             mobileOnboardingAndLiveModelled: true,
-            mobileLocationEscapeAndFocusRestore: true,
+            chartTableToggleAndCaptions: true,
+            mobileLocationTrapEscapeAndFocusRestore: true,
             demoStaleCombinedBadge: true,
-            severeBlockingAndAiFallback: true,
-            malformedAssistantHttp400: true,
-            outageAlertVisible: true,
+            severeBlockingActionDisclosureAndAiFallback: true,
+            homeAirChecklistAndWarnings: true,
+            askMedicalEscalationAndMalformedHttp400: true,
+            impactLogEditUndoAndMethodology: true,
+            communityDemoBenchmarks: true,
+            outageAlertRecoveryAndSettingsReset: true,
             desktopLocationEscapeAndFocusRestore: true,
           },
           consoleErrors,

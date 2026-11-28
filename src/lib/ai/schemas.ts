@@ -349,14 +349,22 @@ export function validateAndFilterAssistantOutput(params: {
     params.safetyPosture === "high_pollution_caution" ||
     params.safetyPosture === "unverified_conditions";
 
-  // Check summary and nextStep regardless of whether officialAqiAvailable is true
-  const summaryAndNextText = `${candidate.summary}. ${candidate.nextStep}`;
-  if (containsUnsupportedClaim(summaryAndNextText, params.officialAqiAvailable)) {
-    reasons.push("Summary or nextStep contains disallowed health, exposure, ozone, plant, or AQI claim.");
+  // Check all top-level text fields regardless of whether officialAqiAvailable is true
+  const topLevelText = [
+    candidate.summary,
+    candidate.nextStep,
+    candidate.dataCaveat ?? "",
+    candidate.followUpQuestion ?? "",
+  ]
+    .filter(Boolean)
+    .join(". ");
+
+  if (containsUnsupportedClaim(topLevelText, params.officialAqiAvailable)) {
+    reasons.push("Response text contains disallowed health, exposure, ozone, plant, or AQI claim.");
     return { ok: false, reasons };
   }
-  if (restrictOutdoor && containsUnsafeOutdoorAdvice(summaryAndNextText)) {
-    reasons.push("Summary or nextStep recommended outdoor active travel/exercise under restricted conditions.");
+  if (restrictOutdoor && containsUnsafeOutdoorAdvice(topLevelText)) {
+    reasons.push("Response text recommended outdoor active travel/exercise under restricted conditions.");
     return { ok: false, reasons };
   }
 
@@ -385,8 +393,8 @@ export function validateAndFilterAssistantOutput(params: {
       continue;
     }
 
-    const validEvidenceIds: EvidenceId[] = action.evidenceIds.filter((id): id is EvidenceId =>
-      isValidEvidenceId(id)
+    const validEvidenceIds = Array.from(
+      new Set(action.evidenceIds.filter((id): id is EvidenceId => isValidEvidenceId(id)))
     );
     const fallbackEvidence = RECOMMENDATION_LIBRARY[action.recommendationId].evidenceIds;
 
@@ -418,3 +426,61 @@ export function validateAndFilterAssistantOutput(params: {
     },
   };
 }
+
+export const AssistantApiResultSchema = z.object({
+  source: z.enum(["gemini", "deterministic_fallback"]),
+  modelUsed: z.string().optional(),
+  fallbackReason: z.string().optional(),
+  medicalEscalationNotice: z.string().optional(),
+  response: z.object({
+    summary: z.string(),
+    dataCaveat: z.string().nullable(),
+    actions: z.array(
+      z.object({
+        recommendationId: z.enum([
+          "R01",
+          "R02",
+          "R03",
+          "R04",
+          "R05",
+          "R06",
+          "R07",
+          "R08",
+          "R09",
+          "R10",
+          "R11",
+          "R12",
+        ]),
+        title: z.string(),
+        timeWindow: z.string(),
+        whyForThisFamily: z.string(),
+        steps: z.array(z.string()),
+        effort: z.enum(["low", "medium", "high"]),
+        cost: z.enum(["free", "low", "optional_purchase"]),
+        impactType: z.enum([
+          "exposure_opportunity",
+          "vehicle_km_avoided",
+          "indoor_source_control",
+          "routine_completed",
+          "community_participation",
+        ]),
+        impactExplanation: z.string(),
+        evidenceIds: z.array(
+          z.enum([
+            "EVID-WHO-2024",
+            "EVID-WHO-AQG-2021",
+            "EVID-EPA-IAQ-CLEANERS",
+            "EVID-EPA-IAQ-OZONE",
+            "EVID-NCDC-2021",
+            "EVID-NCDC-2025",
+            "EVID-CPCB-NAQI",
+            "EVID-OPEN-METEO-CAMS",
+          ])
+        ),
+      })
+    ),
+    nextStep: z.string(),
+    followUpQuestion: z.string().nullable(),
+  }),
+  generatedAt: z.string(),
+});

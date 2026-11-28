@@ -1,11 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseOpenMeteoAirPayload,
   parseOpenMeteoLocalAsMs,
 } from "@/lib/air-quality/providers/open-meteo-aq";
 import { parseOgdRecords, parseOgdTimestamp } from "@/lib/air-quality/providers/ogd-cpcb";
-import { getIndiaAqiBand, getKindMetadata } from "@/lib/air-quality/provenance";
+import { getIndiaAqiBand, getKindMetadata, normalizeUnit } from "@/lib/air-quality/provenance";
 import { buildDemoAirContext } from "@/lib/air-quality/fixtures";
+import {
+  MAX_SERVER_CACHE_ENTRIES,
+  clearServerCache,
+  getFreshCache,
+  getServerCacheSize,
+  getStaleCache,
+  setCache,
+} from "@/lib/air-quality/cache";
+import { getAirContextBundle } from "@/lib/air-quality/normalise";
+import { searchLocations } from "@/lib/air-quality/providers/open-meteo-geocode";
 import { formatHourLabel, formatLocalDateTime } from "@/lib/utils/format";
 
 describe("Open-Meteo Air Quality parsing & provenance", () => {
@@ -221,5 +231,120 @@ describe("India AQI bands, demo fixtures, and timezone formatting", () => {
     expect(formatHourLabel("2026-11-26T08:00")).toBe("08:00");
     expect(formatLocalDateTime("2026-11-26T17:30", "Asia/Kolkata")).toContain("17:30");
     expect(getKindMetadata("model_forecast", "valid").label).toBe("Modelled forecast");
+  });
+
+  it("rejects impossible OGD calendar dates, prevents cross-city leakage, flags suspect values, and normalizes unit strings", () => {
+    expect(parseOgdTimestamp("32-13-2026 25:00:00")).toBeUndefined();
+    expect(parseOgdTimestamp("31-02-2026 12:00:00")).toBeUndefined();
+    expect(parseOgdTimestamp("NA")).toBeUndefined();
+    expect(normalizeUnit("μg/m3")).toBe("µg/m³");
+
+    const nowMs = Date.parse("2026-11-26T17:30:00+05:30");
+    const suspectRaw = {
+      records: [
+        {
+          city: "Lucknow",
+          station: "Gomti Nagar",
+          last_update: "26-11-2026 17:00:00",
+          pollutant_id: "PM2.5",
+          pollutant_avg: "2500",
+        },
+        {
+          city: "Patna",
+          station: "IGSC",
+          last_update: "26-11-2026 17:00:00",
+          pollutant_id: "PM2.5",
+          pollutant_avg: "120",
+        },
+      ],
+    };
+    const parsed = parseOgdRecords(suspectRaw, "Lucknow, India", new Date(nowMs).toISOString(), nowMs);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.quality).toBe("suspect");
+  });
+});
+
+describe("Server cache bounds, provider normalization fallback, and geocoding resilience", () => {
+  beforeEach(() => {
+    clearServerCache();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("downgrades expired entries from fresh to stale and enforces bounded cache size", () => {
+    const startMs = 1_700_000_000_000;
+    setCache("k-expire", { ok: true }, 1000, startMs);
+    expect(getFreshCache("k-expire", startMs + 500)).toEqual({ ok: true });
+    expect(getFreshCache("k-expire", startMs + 1500)).toBeNull();
+    expect(getStaleCache("k-expire")?.value).toEqual({ ok: true });
+
+    for (let i = 0; i < MAX_SERVER_CACHE_ENTRIES + 25; i++) {
+      setCache(`bound-${i}`, i, 60_000, startMs);
+    }
+    expect(getServerCacheSize()).toBeLessThanOrEqual(MAX_SERVER_CACHE_ENTRIES);
+  });
+
+  it("downgrades previously cached forecast to stale when live Open-Meteo fails, and exposes cold outage safely", async () => {
+    const baseHour = new Date().toISOString().slice(0, 13) + ":00";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            latitude: 19.08,
+            longitude: 72.88,
+            utc_offset_seconds: 0,
+            timezone: "UTC",
+            current: { time: baseHour, pm2_5: 62.4 },
+            hourly: { time: [baseHour], pm2_5: [62.4] },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockRejectedValueOnce(new Error("Upstream network error"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await getAirContextBundle({
+      latitude: 19.08,
+      longitude: 72.88,
+      locationLabel: "Mumbai, India",
+      demoScenario: "live",
+    });
+    expect(first.forecastMetadata?.quality).toBe("valid");
+
+    // Simulate cache TTL expiration so normalise attempts re-fetch and falls back to stale cache
+    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60 * 1000);
+    const second = await getAirContextBundle({
+      latitude: 19.08,
+      longitude: 72.88,
+      locationLabel: "Mumbai, India",
+      demoScenario: "live",
+    });
+    dateNowSpy.mockRestore();
+
+    expect(second.forecastMetadata?.quality).toBe("stale");
+    expect(second.modelCurrentReadings[0]?.quality).toBe("stale");
+    expect(second.diagnostics[0]?.status).toBe("stale");
+
+    // Cold outage (uncached city + rejecting fetch) preserves error diagnostic without fake data
+    const cold = await getAirContextBundle({
+      latitude: 12.97,
+      longitude: 77.59,
+      locationLabel: "Bengaluru, India",
+      demoScenario: "live",
+    });
+    expect(cold.forecastMetadata).toBeNull();
+    expect(cold.officialAqi.status).toBe("unavailable");
+    expect(cold.diagnostics.some((d) => d.status === "error")).toBe(true);
+  });
+
+  it("falls back gracefully to built-in city presets when Open-Meteo geocoding throws", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("Offline")));
+    const outcome = await searchLocations("Mumbai");
+    expect(outcome.source).toBe("preset_fallback");
+    expect(outcome.results[0]?.name).toBe("Mumbai");
+    expect(outcome.warning).toContain("built-in regional city coordinates");
   });
 });

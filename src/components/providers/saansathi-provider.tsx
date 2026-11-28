@@ -6,6 +6,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { AirContextBundle, DemoScenarioId } from "@/types/air-quality";
@@ -74,6 +75,23 @@ interface SaansathiContextValue {
 
 const SaansathiContext = createContext<SaansathiContextValue | null>(null);
 
+function isAirContextBundlePayload(raw: unknown): raw is AirContextBundle {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.locationLabel === "string" &&
+    typeof obj.latitude === "number" &&
+    typeof obj.longitude === "number" &&
+    typeof obj.timezone === "string" &&
+    typeof obj.isDemo === "boolean" &&
+    obj.officialAqi !== null &&
+    typeof obj.officialAqi === "object" &&
+    Array.isArray(obj.stationObservations) &&
+    Array.isArray(obj.modelCurrentReadings) &&
+    Array.isArray(obj.hourlyForecast)
+  );
+}
+
 export function SaansathiProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [profile, setProfile] = useState<HouseholdProfile>(DEFAULT_HOUSEHOLD_PROFILE);
@@ -86,6 +104,9 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
   const [airError, setAirError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [locationModalOpen, setLocationModalOpen] = useState(false);
+
+  const airRequestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const notify = useCallback((text: string) => {
     setToast({ id: Date.now(), text });
@@ -112,14 +133,34 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!hydrated || typeof document === "undefined") return;
+    document.documentElement.lang = profile.language;
+  }, [hydrated, profile.language]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   const fetchAir = useCallback(
-    async (loc: HouseholdLocation | null, activeScenario: DemoScenarioId) => {
+    async (loc: HouseholdLocation | null, activeScenario: DemoScenarioId): Promise<boolean> => {
       await Promise.resolve();
+      abortControllerRef.current?.abort();
+
+      const requestId = ++airRequestSeqRef.current;
+
       if (!loc && activeScenario === "live") {
+        abortControllerRef.current = null;
         setAirContext(null);
         setAirError(null);
-        return;
+        setAirLoading(false);
+        return false;
       }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
 
       const lat = loc?.latitude ?? 28.65195;
       const lon = loc?.longitude ?? 77.23149;
@@ -139,20 +180,38 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
         });
         const res = await fetch(`/api/air-quality?${qs.toString()}`, {
           cache: "no-store",
+          signal: controller.signal,
         });
         if (!res.ok) {
           throw new Error(`Air-quality service returned status ${res.status}`);
         }
-        const data = (await res.json()) as AirContextBundle;
+        const data: unknown = await res.json();
+        if (controller.signal.aborted || requestId !== airRequestSeqRef.current) {
+          return false;
+        }
+        if (!isAirContextBundlePayload(data)) {
+          throw new Error("Received invalid air-quality payload from server.");
+        }
         setAirContext(data);
+        return true;
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          requestId !== airRequestSeqRef.current ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return false;
+        }
         const msg =
           err instanceof Error
             ? err.message
             : "Unable to reach air-quality endpoint.";
         setAirError(msg);
+        return false;
       } finally {
-        setAirLoading(false);
+        if (requestId === airRequestSeqRef.current) {
+          setAirLoading(false);
+        }
       }
     },
     []
@@ -169,6 +228,7 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
     void run();
     return () => {
       active = false;
+      abortControllerRef.current?.abort();
     };
   }, [hydrated, profile.location, scenario, fetchAir]);
 
@@ -213,8 +273,10 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refreshAirContext = useCallback(async () => {
-    await fetchAir(profile.location, scenario);
-    notify("Air context refreshed");
+    const succeeded = await fetchAir(profile.location, scenario);
+    if (succeeded) {
+      notify("Air context refreshed");
+    }
   }, [fetchAir, profile.location, scenario, notify]);
 
   const logCompletedAction = useCallback(
@@ -305,6 +367,8 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
   }, [notify]);
 
   const resetEverything = useCallback(() => {
+    abortControllerRef.current?.abort();
+    airRequestSeqRef.current += 1;
     resetAllLocalData();
     setProfile(DEFAULT_HOUSEHOLD_PROFILE);
     setActionLogs([]);
@@ -312,6 +376,7 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
     setScenarioState("live");
     setAirContext(null);
     setAirError(null);
+    setAirLoading(false);
     notify("All local Saansathi data deleted");
   }, [notify]);
 
@@ -327,33 +392,61 @@ export function SaansathiProvider({ children }: { children: React.ReactNode }) {
 
   const strings = useMemo(() => getStrings(profile.language), [profile.language]);
 
-  const value: SaansathiContextValue = {
-    hydrated,
-    profile,
-    strings,
-    scenario,
-    airContext,
-    airLoading,
-    airError,
-    deterministicPlan,
-    actionLogs,
-    impactSummary,
-    chatHistory,
-    toast,
-    locationModalOpen,
-    setLocationModalOpen,
-    updateProfile,
-    selectLocation,
-    setScenario,
-    refreshAirContext,
-    logCompletedAction,
-    updateLoggedAction,
-    deleteLoggedAction,
-    appendChatTurns,
-    clearChat,
-    resetEverything,
-    notify,
-  };
+  const value: SaansathiContextValue = useMemo(
+    () => ({
+      hydrated,
+      profile,
+      strings,
+      scenario,
+      airContext,
+      airLoading,
+      airError,
+      deterministicPlan,
+      actionLogs,
+      impactSummary,
+      chatHistory,
+      toast,
+      locationModalOpen,
+      setLocationModalOpen,
+      updateProfile,
+      selectLocation,
+      setScenario,
+      refreshAirContext,
+      logCompletedAction,
+      updateLoggedAction,
+      deleteLoggedAction,
+      appendChatTurns,
+      clearChat,
+      resetEverything,
+      notify,
+    }),
+    [
+      hydrated,
+      profile,
+      strings,
+      scenario,
+      airContext,
+      airLoading,
+      airError,
+      deterministicPlan,
+      actionLogs,
+      impactSummary,
+      chatHistory,
+      toast,
+      locationModalOpen,
+      updateProfile,
+      selectLocation,
+      setScenario,
+      refreshAirContext,
+      logCompletedAction,
+      updateLoggedAction,
+      deleteLoggedAction,
+      appendChatTurns,
+      clearChat,
+      resetEverything,
+      notify,
+    ]
+  );
 
   return (
     <SaansathiContext.Provider value={value}>
