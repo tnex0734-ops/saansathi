@@ -11,20 +11,34 @@ import {
   Shield,
   Trash2,
 } from "lucide-react";
+import { z } from "zod";
 import type { DemoScenarioId } from "@/types/air-quality";
 import { useSaansathi } from "@/components/providers/saansathi-provider";
 import { exportLocalDataSnapshot } from "@/lib/storage/local-store";
 import { EVIDENCE_LIBRARY } from "@/lib/recommendations/evidence";
 
-interface HealthStatus {
-  providers: {
-    openMeteoGeocoding: boolean;
-    openMeteoAirQuality: boolean;
-    ogdCpcbConfigured: boolean;
-    geminiConfigured: boolean;
-    geminiPrimaryModel: string;
-    geminiFallbackModel: string;
-  };
+const HealthStatusSchema = z.object({
+  providers: z.object({
+    openMeteoGeocoding: z.boolean(),
+    openMeteoAirQuality: z.boolean(),
+    ogdCpcbConfigured: z.boolean(),
+    geminiConfigured: z.boolean(),
+    geminiPrimaryModel: z.string(),
+    geminiFallbackModel: z.string(),
+  }),
+});
+
+type HealthStatus = z.infer<typeof HealthStatusSchema>;
+
+function parseScenarioId(raw: string): DemoScenarioId {
+  if (
+    raw === "demo_severe_delhi" ||
+    raw === "demo_moderate_haze" ||
+    raw === "demo_stale_outage"
+  ) {
+    return raw;
+  }
+  return "live";
 }
 
 export default function SettingsPage() {
@@ -48,8 +62,12 @@ export default function SettingsPage() {
     let active = true;
     fetch("/api/health", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data) setHealth(data as HealthStatus);
+      .then((data: unknown) => {
+        if (!active || !data) return;
+        const parsed = HealthStatusSchema.safeParse(data);
+        if (parsed.success) {
+          setHealth(parsed.data);
+        }
       })
       .catch(() => {});
     return () => {
@@ -143,7 +161,7 @@ export default function SettingsPage() {
               </span>
               <select
                 value={scenario}
-                onChange={(e) => setScenario(e.target.value as DemoScenarioId)}
+                onChange={(e) => setScenario(parseScenarioId(e.target.value))}
                 className="min-h-[40px] w-full rounded-xl border border-[var(--line)] bg-white px-3 text-sm font-medium"
               >
                 <option value="live">Live sources (Open-Meteo + optional OGD)</option>
@@ -286,14 +304,14 @@ export default function SettingsPage() {
                   resetEverything();
                   setConfirmReset(false);
                 }}
-                className="min-h-[36px] rounded-lg bg-[var(--danger)] px-3 font-semibold text-white"
+                className="min-h-[40px] rounded-lg bg-[var(--danger)] px-3 font-semibold text-white"
               >
                 Confirm delete
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmReset(false)}
-                className="min-h-[36px] rounded-lg border border-[var(--line)] bg-white px-3 font-semibold text-[var(--ink)]"
+                className="min-h-[40px] rounded-lg border border-[var(--line)] bg-white px-3 font-semibold text-[var(--ink)]"
               >
                 Cancel
               </button>

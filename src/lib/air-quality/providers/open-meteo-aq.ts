@@ -6,6 +6,7 @@ import type {
   PollutantCode,
 } from "@/types/air-quality";
 import { FORECAST_STALE_HOURS, isTimestampStale } from "@/lib/utils/format";
+import { fetchJsonWithTimeout } from "../fetch-json";
 import { isPlausiblePollutantValue, normalizeUnit } from "../provenance";
 
 const OpenMeteoAirResponseSchema = z.object({
@@ -301,20 +302,9 @@ export async function fetchOpenMeteoAirQuality(params: {
   url.searchParams.set("timezone", "auto");
   url.searchParams.set("forecast_days", "2");
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
-  try {
-    const response = await fetch(url.toString(), {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-    });
-    if (!response.ok) {
-      throw new Error(`Open-Meteo Air Quality returned HTTP ${response.status}`);
-    }
-    const raw = await response.json();
-    return parseOpenMeteoAirPayload(raw, params.locationLabel, new Date().toISOString());
-  } finally {
-    clearTimeout(timeout);
+  const outcome = await fetchJsonWithTimeout(url.toString(), 9000);
+  if (!outcome.ok) {
+    throw new Error(`Open-Meteo Air Quality returned HTTP ${outcome.status}`);
   }
+  return parseOpenMeteoAirPayload(outcome.data, params.locationLabel, new Date().toISOString());
 }

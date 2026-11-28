@@ -13,10 +13,12 @@ import {
 import { useSaansathi } from "@/components/providers/saansathi-provider";
 import { INDOOR_CHECKLIST_TEMPLATES } from "@/lib/recommendations/library";
 import { EVIDENCE_LIBRARY } from "@/lib/recommendations/evidence";
+import { isSameLocalDay } from "@/lib/utils/format";
 
 export default function HomeAirPage() {
   const {
     hydrated,
+    profile,
     strings,
     deterministicPlan,
     actionLogs,
@@ -27,7 +29,7 @@ export default function HomeAirPage() {
     return <div className="h-64 animate-pulse rounded-3xl bg-[var(--surface-soft)]" />;
   }
 
-  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const timezone = profile.location?.timezone ?? "Asia/Kolkata";
 
   const tiers: Array<{
     key: "source_control" | "ventilation" | "filtration";
@@ -120,7 +122,7 @@ export default function HomeAirPage() {
                   (l) =>
                     l.recommendationId === item.recommendationId &&
                     l.title === item.title &&
-                    l.completedAt.startsWith(todayPrefix)
+                    isSameLocalDay(l.completedAt, timezone)
                 );
                 const evidence = EVIDENCE_LIBRARY[item.evidenceId];
 

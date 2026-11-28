@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { GeocodedLocation } from "@/types/air-quality";
 import { getFreshCache, setCache } from "../cache";
+import { fetchJsonWithTimeout } from "../fetch-json";
 
 const OpenMeteoGeocodeResultSchema = z.object({
   id: z.number(),
@@ -125,16 +126,24 @@ export const QUICK_INDIAN_CITIES: GeocodedLocation[] = [
   },
 ];
 
-const PIN_PREFIX_HINTS: Array<{ prefix: string; city: GeocodedLocation }> = [
-  { prefix: "110", city: QUICK_INDIAN_CITIES[0]! },
-  { prefix: "122", city: QUICK_INDIAN_CITIES[1]! },
-  { prefix: "201", city: QUICK_INDIAN_CITIES[2]! },
-  { prefix: "226", city: QUICK_INDIAN_CITIES[3]! },
-  { prefix: "800", city: QUICK_INDIAN_CITIES[4]! },
-  { prefix: "400", city: QUICK_INDIAN_CITIES[5]! },
-  { prefix: "560", city: QUICK_INDIAN_CITIES[6]! },
-  { prefix: "700", city: QUICK_INDIAN_CITIES[7]! },
+const PIN_PREFIX_TO_CITY_ID: Array<{ prefix: string; cityId: string }> = [
+  { prefix: "110", cityId: "preset-delhi" },
+  { prefix: "122", cityId: "preset-gurugram" },
+  { prefix: "201", cityId: "preset-noida" },
+  { prefix: "226", cityId: "preset-lucknow" },
+  { prefix: "800", cityId: "preset-patna" },
+  { prefix: "400", cityId: "preset-mumbai" },
+  { prefix: "560", cityId: "preset-bengaluru" },
+  { prefix: "700", cityId: "preset-kolkata" },
 ];
+
+const QUICK_CITY_BY_ID = new Map(QUICK_INDIAN_CITIES.map((city) => [city.id, city]));
+
+const PIN_PREFIX_HINTS: Array<{ prefix: string; city: GeocodedLocation }> =
+  PIN_PREFIX_TO_CITY_ID.flatMap(({ prefix, cityId }) => {
+    const city = QUICK_CITY_BY_ID.get(cityId);
+    return city ? [{ prefix, city }] : [];
+  });
 
 export function formatGeocodeLabel(item: {
   name: string;
@@ -167,21 +176,12 @@ export async function searchLocations(query: string): Promise<{
   endpoint.searchParams.set("format", "json");
 
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const response = await fetch(endpoint.toString(), {
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-    });
-    clearTimeout(timeout);
-
-    if (!response.ok) {
-      throw new Error(`Open-Meteo geocoding returned HTTP ${response.status}`);
+    const outcome = await fetchJsonWithTimeout(endpoint.toString(), 8000);
+    if (!outcome.ok) {
+      throw new Error(`Open-Meteo geocoding returned HTTP ${outcome.status}`);
     }
 
-    const raw = await response.json();
-    const parsed = OpenMeteoGeocodeResponseSchema.safeParse(raw);
+    const parsed = OpenMeteoGeocodeResponseSchema.safeParse(outcome.data);
     if (!parsed.success) {
       throw new Error("Malformed Open-Meteo geocoding payload");
     }

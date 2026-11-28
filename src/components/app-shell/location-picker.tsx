@@ -38,12 +38,18 @@ export function LocationPicker({ currentLocation, onSelect }: LocationPickerProp
       const res = await fetch(`/api/geocode?q=${encodeURIComponent(trimmed)}`, {
         cache: "no-store",
       });
-      const data = await res.json();
+      const data: unknown = await res.json();
+      const payload =
+        data && typeof data === "object" && !Array.isArray(data)
+          ? (data as { error?: unknown; results?: GeocodedLocation[]; warning?: unknown })
+          : {};
       if (!res.ok) {
-        throw new Error(data.error || "Location search failed.");
+        throw new Error(
+          typeof payload.error === "string" ? payload.error : "Location search failed."
+        );
       }
-      setResults(data.results ?? []);
-      setSearchWarning(data.warning ?? null);
+      setResults(Array.isArray(payload.results) ? payload.results : []);
+      setSearchWarning(typeof payload.warning === "string" ? payload.warning : null);
     } catch (err) {
       setResults([]);
       setSearchError(

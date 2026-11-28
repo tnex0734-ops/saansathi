@@ -57,11 +57,16 @@ export function HourlyTrendChart({
     .map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
     .join(" ");
 
-  const areaPath = `${linePath} L${coords[coords.length - 1]!.x.toFixed(1)},${(
-    padTop + plotH
-  ).toFixed(1)} L${coords[0]!.x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`;
+  const firstCoord = coords[0];
+  const lastCoord = coords[coords.length - 1];
+  const activeCoord = coords[Math.min(selectedIndex, coords.length - 1)];
+  if (!firstCoord || !lastCoord || !activeCoord) {
+    return null;
+  }
 
-  const activeCoord = coords[Math.min(selectedIndex, coords.length - 1)]!;
+  const areaPath = `${linePath} L${lastCoord.x.toFixed(1)},${(
+    padTop + plotH
+  ).toFixed(1)} L${firstCoord.x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`;
 
   return (
     <div className="space-y-3">
@@ -201,6 +206,7 @@ export function HourlyTrendChart({
               value={selectedIndex}
               onChange={(e) => setSelectedIndex(Number(e.target.value))}
               aria-label="Inspect modelled hourly forecast value"
+              aria-valuetext={`${formatHourLabel(activeCoord.pt.time)}: ${activeCoord.pt.pm25 ?? "unavailable"} micrograms per cubic metre PM2.5`}
               className="h-2 flex-1 accent-[var(--brand)]"
             />
           </div>
@@ -208,20 +214,23 @@ export function HourlyTrendChart({
       ) : (
         <div className="max-h-64 overflow-y-auto rounded-xl border border-[var(--line)] bg-[var(--surface)]">
           <table className="w-full text-left text-xs">
+            <caption className="sr-only">
+              24-hour modelled PM2.5, PM10, and NO2 forecast trend in micrograms per cubic metre
+            </caption>
             <thead className="sticky top-0 bg-[var(--surface-soft)] text-[var(--ink)]">
               <tr>
-                <th className="px-3 py-2 font-semibold">Hour</th>
-                <th className="px-3 py-2 font-semibold">PM2.5 (µg/m³)</th>
-                <th className="px-3 py-2 font-semibold">PM10 (µg/m³)</th>
-                <th className="px-3 py-2 font-semibold">NO2 (µg/m³)</th>
+                <th scope="col" className="px-3 py-2 font-semibold">Hour</th>
+                <th scope="col" className="px-3 py-2 font-semibold">PM2.5 (µg/m³)</th>
+                <th scope="col" className="px-3 py-2 font-semibold">PM10 (µg/m³)</th>
+                <th scope="col" className="px-3 py-2 font-semibold">NO2 (µg/m³)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--line)] tabular-nums">
               {daySlice.map((row) => (
                 <tr key={row.time}>
-                  <td className="px-3 py-1.5 font-medium text-[var(--ink)]">
+                  <th scope="row" className="px-3 py-1.5 font-medium text-[var(--ink)]">
                     {formatHourLabel(row.time)}
-                  </td>
+                  </th>
                   <td className="px-3 py-1.5 text-[var(--ink)]">{row.pm25 ?? "—"}</td>
                   <td className="px-3 py-1.5 text-[var(--ink-muted)]">{row.pm10 ?? "—"}</td>
                   <td className="px-3 py-1.5 text-[var(--ink-muted)]">{row.no2 ?? "—"}</td>

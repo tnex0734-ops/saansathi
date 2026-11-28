@@ -1,10 +1,14 @@
 import type {
   AdvisorySeverity,
+  AirContextBundle,
   AirDataKind,
   AirQualityFlag,
   IndiaAqiBand,
+  OfficialAqiRecord,
   PollutantCode,
 } from "@/types/air-quality";
+
+export const CPCB_NAQI_REFERENCE_URL = "https://cpcbccr.com/ccr_docs/About_AQI.pdf";
 
 /**
  * Maps a verified official India National AQI numeric value to its CPCB band.
@@ -49,9 +53,63 @@ export function isPlausiblePollutantValue(pollutant: PollutantCode, value: numbe
 export function normalizeUnit(unit: string | undefined, fallback = "µg/m³"): string {
   if (!unit) return fallback;
   const trimmed = unit.trim();
-  if (!trimmed || trimmed === "NA") return fallback;
-  if (trimmed.toLowerCase() === "ug/m3" || trimmed === "μg/m³") return "µg/m³";
+  if (!trimmed || trimmed.toUpperCase() === "NA") return fallback;
+  const normalized = trimmed.toLowerCase().replace(/[\u03BC\u00B5]/g, "u");
+  if (normalized === "ug/m3" || normalized === "ug/m³") return "µg/m³";
   return trimmed;
+}
+
+export function createUnavailableOfficialAqiRecord(params: {
+  retrievedAt: string;
+  timezone: string;
+  advisorySummary?: string;
+  reasonUnavailable?: string;
+}): OfficialAqiRecord {
+  return {
+    kind: "official_aqi",
+    status: "unavailable",
+    scale: "india_national_aqi",
+    advisoryLevel: "none",
+    advisorySummary:
+      params.advisorySummary ??
+      "Verified composite official CPCB AQI is not supplied by Open-Meteo or pollutant-specific OGD station records. Check your local CPCB / SPCB bulletin before outdoor sports.",
+    retrievedAt: params.retrievedAt,
+    timezone: params.timezone,
+    quality: "unknown",
+    isDemo: false,
+    reasonUnavailable:
+      params.reasonUnavailable ??
+      "No composite official CPCB AQI feed connected; Saansathi never substitutes US AQI, European AQI, or raw PM2.5 for official India AQI.",
+    sourceUrl: CPCB_NAQI_REFERENCE_URL,
+    attribution: "CPCB National AQI Reference (not live-connected)",
+  };
+}
+
+export function createUnavailableAirContext(params: {
+  locationLabel: string;
+  latitude: number;
+  longitude: number;
+  timezone: string;
+}): AirContextBundle {
+  const retrievedAt = new Date().toISOString();
+  return {
+    locationLabel: params.locationLabel,
+    latitude: params.latitude,
+    longitude: params.longitude,
+    timezone: params.timezone,
+    retrievedAt,
+    isDemo: false,
+    officialAqi: createUnavailableOfficialAqiRecord({
+      retrievedAt,
+      timezone: params.timezone,
+      advisorySummary: "Air-quality context is currently unavailable.",
+    }),
+    stationObservations: [],
+    modelCurrentReadings: [],
+    hourlyForecast: [],
+    forecastMetadata: null,
+    diagnostics: [],
+  };
 }
 
 export function getKindMetadata(kind: AirDataKind, quality: AirQualityFlag) {

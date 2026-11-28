@@ -38,6 +38,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setScenario,
   } = useSaansathi();
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -64,14 +65,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!locationModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         setLocationModalOpen(false);
+        return;
+      }
+
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter(
+          (el) => !el.hasAttribute("disabled") && !el.closest('[aria-hidden="true"]')
+        );
+
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !dialogRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [locationModalOpen, setLocationModalOpen]);
@@ -117,7 +148,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setScenario("live")}
-              className="min-h-[34px] rounded-lg border border-[var(--demo-border)] bg-white px-3 py-1 text-xs font-semibold text-[var(--demo-ink)] hover:bg-[var(--surface-soft)]"
+              className="min-h-[40px] rounded-lg border border-[var(--demo-border)] bg-white px-3 py-1 text-xs font-semibold text-[var(--demo-ink)] hover:bg-[var(--surface-soft)]"
             >
               Switch to live data
             </button>
@@ -300,7 +331,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-[#172b29]/45 p-0 sm:items-center sm:p-4"
         >
-          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-xl sm:rounded-3xl sm:p-6">
+          <div
+            ref={dialogRef}
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-xl sm:rounded-3xl sm:p-6"
+          >
             <div className="mb-4 flex items-center justify-between gap-3">
               <h2
                 id="location-modal-title"
