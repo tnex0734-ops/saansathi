@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { POST as assistantPost } from "@/app/api/assistant/route";
 import { buildDemoAirContext } from "@/lib/air-quality/fixtures";
 import { generateDeterministicPlan } from "@/lib/recommendations/rules";
 import { validateAndFilterAssistantOutput, AssistantRequestSchema } from "@/lib/ai/schemas";
@@ -349,5 +351,142 @@ describe("AI schema validation, allow-list, and guardrails", () => {
     });
     expect(safeCheck.ok).toBe(true);
     expect(safeCheck.data?.actions).toHaveLength(1);
+  });
+
+  it("switches cleanly to fallbackModel when primaryModel errors and handles invalid credential, rate limit, timeout, and 503 failures without leaking internals", async () => {
+    const air = buildDemoAirContext({ scenarioId: "demo_moderate_haze" });
+    const profile = {
+      ...DEFAULT_HOUSEHOLD_PROFILE,
+      location: {
+        label: "Delhi, India",
+        latitude: 28.65,
+        longitude: 77.23,
+        timezone: "Asia/Kolkata",
+        source: "manual_search" as const,
+      },
+      setupCompleted: true,
+    };
+    const plan = generateDeterministicPlan(air, profile);
+
+    const validFallbackJson = JSON.stringify({
+      summary: "Modelled haze today: run kitchen exhaust while cooking and avoid peak traffic exercise.",
+      dataCaveat: "DEMO DATA — NOT LIVE simulated scenario.",
+      actions: [
+        {
+          recommendationId: "R06",
+          title: "Run kitchen exhaust while cooking",
+          timeWindow: "Meal prep",
+          whyForThisFamily: "Vents indoor cooking smoke outside safely.",
+          steps: ["Turn on exhaust fan 15 minutes while frying."],
+          effort: "low",
+          cost: "free",
+          impactType: "indoor_source_control",
+          impactExplanation: "Counts 1 indoor source action.",
+          evidenceIds: ["EVID-NCDC-2025"],
+        },
+      ],
+      nextStep: "Vent cooking smoke outdoors.",
+      followUpQuestion: null,
+    });
+
+    // Primary throws error -> fallbackModel ("gemini-3.8-flash") succeeds
+    const failoverClient: GeminiInteractionsClient = {
+      createInteraction: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Upstream 503 Unavailable"))
+        .mockResolvedValueOnce({ outputText: validFallbackJson }),
+    };
+
+    const failoverResult = await runSaansathiAssistant(
+      {
+        mode: "chat",
+        question: "Should we vent cooking smoke?",
+        air,
+        household: toMinimalHouseholdContext(profile),
+        deterministicPlan: plan,
+      },
+      {
+        apiKey: "test-key",
+        primaryModel: "gemini-4-hydrogen",
+        fallbackModel: "gemini-3.8-flash",
+        client: failoverClient,
+      }
+    );
+    expect(failoverResult.source).toBe("gemini");
+    expect(failoverResult.modelUsed).toBe("gemini-3.8-flash");
+
+    // Failure modes: 401 invalid key (with fake secret in error), 429 rate limit, AbortError timeout, 503 error
+    const failureErrors = [
+      new Error("401 API_KEY_INVALID AIzaSyFakeKeyShouldNeverLeakToClient12345"),
+      new Error("429 RESOURCE_EXHAUSTED quota exceeded"),
+      Object.assign(new Error("The operation was aborted"), { name: "AbortError" }),
+      new Error("503 Service Unavailable"),
+    ];
+
+    for (const err of failureErrors) {
+      const failingClient: GeminiInteractionsClient = {
+        createInteraction: vi.fn().mockRejectedValue(err),
+      };
+      const outcome = await runSaansathiAssistant(
+        {
+          mode: "daily_plan",
+          air,
+          household: toMinimalHouseholdContext(profile),
+          deterministicPlan: plan,
+        },
+        {
+          apiKey: "test-key",
+          primaryModel: "gemini-4-hydrogen",
+          fallbackModel: "gemini-3.8-flash",
+          client: failingClient,
+        }
+      );
+
+      expect(outcome.source).toBe("deterministic_fallback");
+      expect(outcome.fallbackReason).not.toContain("AIza");
+      expect(outcome.fallbackReason).not.toContain("RESOURCE_EXHAUSTED");
+      expect(JSON.stringify(outcome)).not.toContain("AIzaSyFakeKeyShouldNeverLeakToClient12345");
+      expect(outcome.response.actions.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("enforces HTTP 429 rate limits and HTTP 400 malformed JSON validation on /api/assistant", async () => {
+    const badReq = new NextRequest("http://localhost/api/assistant", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "rate-limit-bad-ip" },
+      body: "{broken-json",
+    });
+    const badRes = await assistantPost(badReq);
+    expect(badRes.status).toBe(400);
+
+    const air = buildDemoAirContext({ scenarioId: "demo_moderate_haze" });
+    const profile = {
+      ...DEFAULT_HOUSEHOLD_PROFILE,
+      location: {
+        label: "Delhi, India",
+        latitude: 28.65,
+        longitude: 77.23,
+        timezone: "Asia/Kolkata",
+        source: "manual_search" as const,
+      },
+      setupCompleted: true,
+    };
+    const body = JSON.stringify({
+      mode: "daily_plan",
+      household: toMinimalHouseholdContext(profile),
+      airContext: air,
+    });
+
+    let lastStatus = 200;
+    for (let i = 0; i < 21; i++) {
+      const req = new NextRequest("http://localhost/api/assistant", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "rate-limit-test-ip" },
+        body,
+      });
+      const res = await assistantPost(req);
+      lastStatus = res.status;
+    }
+    expect(lastStatus).toBe(429);
   });
 });
